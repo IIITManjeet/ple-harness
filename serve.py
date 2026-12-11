@@ -165,6 +165,38 @@ class _LazyOCR:
 
 OCR_ENGINE = _LazyOCR()
 
+# Independent check: when the agent says it is done with time left, a separate
+# model call that sees only the task and the delivered files (not the agent's
+# conversation) tests them against the task's requirements; failures go back to
+# the agent as its next step. Checks per run:
+MAX_CHECKS = int(os.environ.get("MAX_CHECKS", "3"))
+START_MARKER = "/tmp/.ple_task_start"  # files newer than this are the agent's work
+CHECK_MAX_FILES = 12
+CHECK_DELIVERABLE_CHARS = 60000  # deliverable text shown to the checker, in all
+CHECK_TASK_CHARS = 30000  # task text shown to the checker
+CHECK_MAX_FAILURES = 12
+CHECK_SYSTEM = """You are an independent checking engineer. You see a task that was given to \
+another engineer and the files they delivered. You do not see their reasoning, and their own \
+claims of completeness do not count: judge only what is in the files.
+
+1. List the task's requirements as 8 to 20 yes/no checks. Cover every named deliverable file \
+and format, every required section or column, every quantity or result the task asks for (with \
+units), every identifier, standard or document the task says to use, and every limit or \
+criterion the result must meet.
+2. For each check write one line: `PASS: <check> - <evidence: file and a short quote or value>` \
+or `FAIL: <check> - <what is missing or wrong, and where>`. Missing evidence is a FAIL. A \
+placeholder, an unsupported number or a result without its calculation is a FAIL.
+3. Be strict and specific: a FAIL must say exactly what to add or correct."""
+CHECK_FEEDBACK = """An independent checker compared your delivered files with the task's \
+requirements. It saw only the task and your files, not your reasoning, and found these \
+requirements not met:
+{failures}
+
+You still have about {minutes} minutes. Fix each item with your tools now: find the facts in the \
+project documents, compute what is missing, update the files (and the script that writes them), \
+open them again to confirm, then answer with your summary. If an item is truly not required by \
+the task, say why in your summary instead."""
+
 # symbols.py (beside this file) is written into the task container on the
 # first image read, for counting drawing symbols by template matching
 SYMBOLS_PATH = "/tmp/ple_symbols.py"
@@ -1518,6 +1550,12 @@ class Agent:
     worked = 0  # tool calls since the last review
     stalls = 0  # turns in a row without a tool call while time remains
     self.budget = self.session.time_left()  # seconds at the start
+    checks = 0  # independent checks run when the agent claims to be done
+    # files newer than this marker are the agent's work (for independent_check)
+    try:
+      await self.session.exec(f"touch {START_MARKER}", timeout_sec=30)
+    except taskbridge.TaskError:
+      pass
     leaks = 0  # consecutive tool calls leaked as unreadable text
     self.leak_count = 0  # all tool calls the model wrote as text
     while True:
@@ -1689,6 +1727,28 @@ class Agent:
               ),
           })
           continue
+        if early and visible(reply.text) and checks < MAX_CHECKS:
+          # the agent says it is done with time left: have an independent
+          # checker (fresh context: only the task and the files) test the
+          # deliverables against the task's requirements; its failures are
+          # the next concrete step (a model reviewing its own work in its own
+          # context tends to accept it)
+          checks += 1
+          failures = await self.independent_check()
+          await self.session.log(
+              f"independent check {checks}: "
+              + (f"{len(failures)} failed" if failures else "passed or unavailable")
+          )
+          if failures:
+            stalls, nudges, worked = 0, 0, 0
+            self.messages.append({
+                "role": "user",
+                "content": CHECK_FEEDBACK.format(
+                    minutes=int(left // 60),
+                    failures="\n".join(f"- {f}" for f in failures),
+                ),
+            })
+            continue
         if early and stalls < MAX_STALLS and not (
             visible(reply.text) and reviews >= MAX_REVIEWS
         ):
@@ -1758,6 +1818,86 @@ class Agent:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
       if self.prompt_tokens > self.compact_at():
         await self.compact()
+
+  async def deliverable_texts(self, limit_chars: int = CHECK_DELIVERABLE_CHARS) -> str:
+    """The text of the files the agent wrote, for the independent checker.
+
+    Files under the working directory and the deliverable folders that are
+    newer than START_MARKER (scripts last, since the grader reads documents),
+    each extracted like read_file does, cut to share `limit_chars`.
+
+    Returns:
+      "=== <path>\\n<text>" blocks, or "" when no files were written.
+    """
+    roots = {self.session.workdir}
+    for m in DELIVERABLE.finditer(self.session.instruction or ""):
+      p = m.group(1)
+      roots.add(p.rstrip("/") if p.endswith("/") else posixpath.dirname(p))
+    find = " ".join(shlex.quote(r) for r in sorted(roots))
+    try:
+      result = await self.session.exec(
+          f"find {find} -maxdepth 6 -type f -newer {START_MARKER} -size -20M"
+          " -not -path '*/.*' -not -path '*/__pycache__/*' 2>/dev/null | sort -u | head -40",
+          timeout_sec=60,
+      )
+    except taskbridge.TaskError:
+      return ""
+    paths = [p for p in (result.get("output") or "").split("\n") if p.strip()]
+    paths = [p for p in paths if posixpath.splitext(p)[1].lower() not in IMAGES]
+    paths.sort(key=lambda p: (p.endswith((".py", ".sh", ".log")), p))
+    paths = paths[:CHECK_MAX_FILES]
+    if not paths:
+      return ""
+    share = max(2000, limit_chars // len(paths))
+    blocks = []
+    for p in paths:
+      try:
+        text = await self.read_file(p)
+      except Exception as exc:  # one unreadable file must not stop the check
+        text = f"(could not read: {exc})"
+      blocks.append(f"=== {p}\n{text[:share]}")
+    return "\n\n".join(blocks)
+
+  async def independent_check(self) -> list[str]:
+    """Checks the deliverables against the task in a fresh context.
+
+    One model call that sees only the task instruction and the text of the
+    files the agent wrote (not the agent's reasoning or claims) breaks the
+    task into yes/no requirements and marks each with evidence. Research on
+    agent verification finds a separate checker more reliable than asking
+    the working agent to review itself.
+
+    Returns:
+      The failed requirements as short strings (empty when all passed or the
+      check could not run).
+    """
+    files = await self.deliverable_texts()
+    if not files:
+      return ["No output files were written since the task started: write the deliverables."]
+    messages = [
+        {"role": "system", "content": CHECK_SYSTEM},
+        {
+            "role": "user",
+            "content": (
+                "TASK GIVEN TO THE ENGINEER:\n"
+                + (self.session.instruction or "")[:CHECK_TASK_CHARS]
+                + "\n\nFILES THE ENGINEER DELIVERED:\n" + files
+            ),
+        },
+    ]
+    try:
+      reply = await self.stream(messages, "none", self.finish_margin)
+      await self.report(reply)
+    except Exception as exc:  # the check is optional: never fail the run on it
+      await self.session.log(f"independent check failed to run: {str(exc)[:200]}")
+      return []
+    text = visible(reply.text)
+    failures = [
+        re.sub(r"^\W*FAIL\W*", "", line).strip()
+        for line in text.splitlines()
+        if re.match(r"^\W*FAIL\b", line.strip())
+    ]
+    return [f for f in failures if f][:CHECK_MAX_FAILURES]
 
   async def missing_deliverables(self) -> list[str]:
     """Lists deliverable files named in the instruction that do not exist yet.

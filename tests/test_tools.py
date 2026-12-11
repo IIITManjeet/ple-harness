@@ -233,3 +233,91 @@ def test_no_control_characters_in_serve():
   # regression: a heredoc once turned \b in a regex into a backspace character
   src = open(os.path.join(SRC, "serve.py"), encoding="utf-8").read()
   assert "\x08" not in src
+
+
+# ---------- independent check (fresh-context verifier) ----------
+
+def checker_agent(reply_text=None, files="=== /w/output/memo.md\nSettlement 18 mm.", fail=False):
+  a = bare_agent()
+  a.session.instruction = "Write output/memo.md with the settlement and the allowable limit."
+  a.finish_margin = 60
+  seen = {}
+
+  async def stream(messages, tool_choice, reserve, head=None):
+    seen["messages"], seen["tool_choice"] = messages, tool_choice
+    if fail:
+      raise RuntimeError("endpoint down")
+    r = serve.Reply()
+    r.text = reply_text
+    return r
+
+  async def report(reply):
+    seen["reported"] = True
+
+  async def deliverable_texts(limit_chars=0):
+    return files
+
+  async def log(msg):
+    seen.setdefault("log", []).append(msg)
+
+  a.stream, a.report, a.deliverable_texts = stream, report, deliverable_texts
+  a.session.log = log
+  return a, seen
+
+
+def test_independent_check_returns_failures_only():
+  a, seen = checker_agent(
+      "1. checks\nPASS: memo exists - /w/output/memo.md\n"
+      "FAIL: allowable limit stated - the memo gives no limit\n"
+      "- FAIL: units on every value - '18' lacks units in table 2\n"
+      "PASS: settlement value - 18 mm")
+  failures = asyncio.run(a.independent_check())
+  assert failures == ["allowable limit stated - the memo gives no limit",
+                      "units on every value - '18' lacks units in table 2"]
+  # the checker sees only the task and the files, never the agent's conversation
+  user = seen["messages"][1]["content"]
+  assert "Write output/memo.md" in user and "Settlement 18 mm." in user
+  assert seen["tool_choice"] == "none" and seen.get("reported")
+
+
+def test_independent_check_all_pass():
+  a, _ = checker_agent("PASS: memo exists - ok\nPASS: limit - 25 mm stated")
+  assert asyncio.run(a.independent_check()) == []
+
+
+def test_independent_check_no_files_asks_for_deliverables():
+  a, _ = checker_agent("PASS: x", files="")
+  assert "No output files" in asyncio.run(a.independent_check())[0]
+
+
+def test_independent_check_never_breaks_the_run():
+  a, seen = checker_agent(fail=True)
+  assert asyncio.run(a.independent_check()) == []
+  assert "failed to run" in seen["log"][0]
+
+
+def test_check_prompts_format():
+  serve.CHECK_FEEDBACK.format(minutes=20, failures="- a")
+  assert "{" not in serve.CHECK_SYSTEM
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake session runs bash")
+def test_deliverable_texts_only_new_files(tmp_path, monkeypatch):
+  import time as _time
+  marker = tmp_path / "start_marker"
+  monkeypatch.setattr(serve, "START_MARKER", str(marker))
+  (tmp_path / "given.txt").write_text("project brief")  # a task input: older than the marker
+  _time.sleep(1.1)
+  marker.write_text("")
+  _time.sleep(1.1)
+  out = tmp_path / "output"
+  out.mkdir()
+  (out / "memo.md").write_text("Allowable settlement 25 mm.")
+  (out / "calc.py").write_text("print(25)")
+  a = bare_agent()
+  a.path = lambda p: p
+  a.session.workdir = str(tmp_path)
+  a.session.instruction = f"Write `{out}/memo.md`."
+  text = asyncio.run(a.deliverable_texts())
+  assert "Allowable settlement 25 mm." in text and "given.txt" not in text
+  assert text.index("memo.md") < text.index("calc.py")  # documents before scripts
