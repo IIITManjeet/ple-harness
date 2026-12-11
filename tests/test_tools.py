@@ -1,0 +1,235 @@
+"""Offline regression tests for the harness's own tools (no model, no task container).
+
+Each test pins a behaviour that once broke or that a run depends on. Run before every batch:
+  uv run --no-project --with pytest --with pillow --with numpy --with scipy \
+    --with-requirements requirements.txt pytest -q tests
+"""
+import asyncio
+import io
+import os
+import re
+import string
+import subprocess
+import sys
+import zipfile
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.dirname(HERE)
+sys.path.insert(0, SRC)
+os.environ.setdefault("MODEL", "gpt-oss-120b")
+import serve  # noqa: E402
+import symbols  # noqa: E402
+
+
+# ---------- symbols.py: counting drawing symbols ----------
+
+def symbol_patch():
+  """A receptacle-like symbol (a circle with a bar under it) on a 44x44 white patch."""
+  im = Image.new("L", (44, 44), 255)
+  d = ImageDraw.Draw(im)
+  d.ellipse((8, 4, 32, 28), outline=0, width=3)
+  d.rectangle((4, 34, 36, 38), fill=0)
+  return np.asarray(im)
+
+
+@pytest.fixture
+def plan(tmp_path):
+  im = Image.new("L", (1200, 800), 255)
+  patch = symbol_patch()
+  im.paste(Image.fromarray(patch), (32, 32))  # the "legend" copy
+  # plan copies, rotated as drawings do (k quarter-turns counter-clockwise)
+  places = [(300, 100, 0), (600, 100, 0), (300, 400, 1), (600, 400, 2), (900, 600, 3)]
+  for x, y, k in places:
+    im.paste(Image.fromarray(np.ascontiguousarray(np.rot90(patch, k))), (x, y))
+  ImageDraw.Draw(im).rectangle((150, 700, 1100, 702), fill=0)  # a wall line, not a symbol
+  p = tmp_path / "plan.png"
+  im.save(p)
+  return p, 1 + len(places)
+
+
+def run_symbols(*args):
+  r = subprocess.run([sys.executable, os.path.join(SRC, "symbols.py"), *map(str, args)],
+                     capture_output=True, text=True, timeout=120)
+  return r.returncode, r.stdout + r.stderr
+
+
+def test_symbols_counts_all_rotations(plan, tmp_path):
+  p, n = plan
+  t = tmp_path / "sym.png"
+  assert run_symbols("crop", p, "30,30,80,80", t)[0] == 0
+  code, out = run_symbols("count", t, p, "0.8")
+  assert code == 0, out
+  assert re.search(r"^(\d+) matches", out, re.M).group(1) == str(n), out
+
+
+def test_symbols_no_rotate_finds_only_upright(plan, tmp_path):
+  p, _ = plan
+  t = tmp_path / "sym.png"
+  run_symbols("crop", p, "30,30,80,80", t)
+  code, out = run_symbols("count", t, p, "0.8", "--no-rotate")
+  assert code == 0 and out.startswith("3 matches"), out
+
+
+def test_symbols_big_template_does_not_crash_or_match_paper(plan, tmp_path):
+  # regression: bytes(t.shape) crashed for sizes > 255; blank paper gave hundreds of matches
+  p, _ = plan
+  t = tmp_path / "big.png"
+  run_symbols("crop", p, "20,20,320,200", t)
+  code, out = run_symbols("count", t, p, "0.8")
+  assert code == 0, out
+  # a few real near-matches are fine; hundreds (matching blank paper) are not
+  assert int(re.search(r"^(\d+) matches", out, re.M).group(1)) <= 5, out
+  assert "too big for one symbol" in out
+
+
+def test_symbols_warns_on_oversized_template(tmp_path):
+  im = Image.new("L", (900, 600), 255)
+  d = ImageDraw.Draw(im)
+  d.rectangle((50, 50, 400, 300), outline=0, width=4)
+  p = tmp_path / "p.png"
+  im.save(p)
+  t = tmp_path / "t.png"
+  run_symbols("crop", p, "40,40,410,310", t)
+  assert "too big for one symbol" in run_symbols("count", t, p)[1]
+
+
+def test_symbols_ascii_runs(plan):
+  code, out = run_symbols("ascii", plan[0], "0,0,600,400", "60")
+  assert code == 0 and "#" in out
+
+
+# ---------- VALIDATE_SCRIPT: the output check ----------
+
+VALIDATE = re.search(r"VALIDATE_SCRIPT = r'''(.*?)'''",
+                     open(os.path.join(SRC, "serve.py"), encoding="utf-8").read(), re.S).group(1)
+
+
+def validate(folder):
+  r = subprocess.run([sys.executable, "-c", VALIDATE, str(folder)], capture_output=True,
+                     text=True, timeout=300)
+  return [l for l in r.stdout.splitlines() if l.startswith("INVALID")]
+
+
+@pytest.mark.parametrize("name,content,expect", [
+    ("good.csv", "type_mark,description,quantity\nR1,Duplex,13\n", None),
+    ("header_only.csv", "type_mark,description,quantity\n", "no data rows"),
+    ("zeros.csv", "item,quantity\nA,0\nB,0\n", "is 0"),
+    ("ragged.csv", "a,b\n1,2,3\n", "column counts"),
+    ("memo.md", "Load: TBD\n", "placeholder"),
+    ("ok.md", "All loads computed.\n", None),
+    ("bad.json", "{not json", "cannot be read"),
+    ("broken.py", "def f(:\n", "does not compile"),
+    ("undef.py", "import sys\nprint(totl)\n", "never defined"),
+    ("good.py", "import sys\nx = 1\nprint(x, sys.argv)\n", None),
+])
+def test_validate_single_files(tmp_path, name, content, expect):
+  (tmp_path / name).write_text(content, encoding="utf-8")
+  found = validate(tmp_path)
+  if expect is None:
+    assert found == [], found
+  else:
+    assert len(found) == 1 and expect in found[0], found
+
+
+def test_validate_checks_zip_members(tmp_path):
+  with zipfile.ZipFile(tmp_path / "submission.zip", "w") as z:
+    z.writestr("takeoff.csv", "type_mark,description,quantity\n")
+    z.writestr("basis.md", "Prices to be determined.\n")
+    z.writestr("run.py", "print(y)\n")
+  found = "\n".join(validate(tmp_path))
+  assert "takeoff.csv: has a header row but no data rows" in found
+  assert "basis.md: contains placeholder" in found
+  assert "run.py: uses names that are never defined" in found
+
+
+def test_validate_scope_aware_names(tmp_path):
+  # names bound by args, comprehensions, except, global and nested defs are not flagged
+  (tmp_path / "s.py").write_text(
+      "import math\nG = 1\n"
+      "def f(a, *b, k=2, **kw):\n"
+      "    try:\n        r = [i * a for i in b]\n"
+      "    except ValueError as e:\n        r = str(e)\n"
+      "    def g():\n        nonlocal r\n        return r, G, k, kw, math.pi\n"
+      "    return g()\n"
+      "class C:\n    z = 3\n    def m(self):\n        return self.z\n",
+      encoding="utf-8")
+  assert validate(tmp_path) == []
+
+
+def test_validate_runs_ifc_script(tmp_path):
+  # a deliverable script that writes an IFC is run; a crash is reported with its error
+  pytest.importorskip("ifcopenshell")
+  out = tmp_path / "output"
+  out.mkdir()
+  (out / "solution.py").write_text(
+      "import sys, ifcopenshell\nraise RuntimeError('boom ' + sys.argv[1][:0])\n", encoding="utf-8")
+  found = validate(out)
+  assert found and "fails when run" in found[0] and "boom" in found[0]
+
+
+# ---------- read_file on images, stall steps, prompts ----------
+
+class FakeSession:
+  workdir = "/"
+
+  async def exec(self, command, timeout_sec=60, **_):
+    r = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
+                       timeout=timeout_sec)
+    return {"exit_code": r.returncode, "output": r.stdout + r.stderr}
+
+  async def read_file(self, path):
+    return open(path, "rb").read()
+
+  async def write_file(self, path, data, append=False):
+    with open(path, "a" if append else "w") as f:
+      f.write(data)
+    return len(data)
+
+  def time_left(self):
+    return 3000.0
+
+
+def bare_agent():
+  a = serve.Agent.__new__(serve.Agent)
+  a.session = FakeSession()
+  a.ocr_cache, a.symbols_installed, a.images_read = {}, False, []
+  return a
+
+
+def test_stall_step_names_the_drawings():
+  a = bare_agent()
+  a.symbols_installed = True
+  a.images_read = ["/d/E-201_plan.png", "/d/E-001_symbol_legend.png"]
+  s1 = a.stall_step(1)
+  assert "E-001_symbol_legend.png" in s1 and "E-201_plan.png" in s1 and "count" in s1
+  assert a.stall_step(3) == serve.STALL_STEPS[0]  # then the general steps
+
+
+def test_stall_step_without_images_is_general():
+  assert bare_agent().stall_step(2) == serve.STALL_STEPS[1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake session runs bash")
+def test_read_file_on_image_describes_and_installs_tool(plan, tmp_path):
+  a = bare_agent()
+  a.path = lambda p: p
+  out = asyncio.run(a.read_file(str(plan[0])))
+  assert "raster image 1200x800" in out
+  assert serve.SYMBOLS_PATH in out and a.symbols_installed
+  assert str(plan[0]) in a.images_read
+
+
+def test_system_prompt_formats():
+  keys = {f[1] for f in string.Formatter().parse(serve.SYSTEM) if f[1]}
+  assert keys <= {"workdir", "mcp", "minutes"}
+  serve.SYSTEM.format(workdir="/w", mcp="", minutes=45)
+
+
+def test_no_control_characters_in_serve():
+  # regression: a heredoc once turned \b in a regex into a backspace character
+  src = open(os.path.join(SRC, "serve.py"), encoding="utf-8").read()
+  assert "\x08" not in src
