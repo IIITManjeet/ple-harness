@@ -175,6 +175,8 @@ CHECK_MAX_FILES = 12
 CHECK_DELIVERABLE_CHARS = 60000  # deliverable text shown to the checker, in all
 CHECK_TASK_CHARS = 30000  # task text shown to the checker
 CHECK_MAX_FAILURES = 12
+CHECK_MAX_TOKENS = 16000  # the checklist and its reasoning
+CHECK_TIMEOUT_SEC = 600
 CHECK_SYSTEM = """You are an independent checking engineer. You see a task that was given to \
 another engineer and the files they delivered. You do not see their reasoning, and their own \
 claims of completeness do not count: judge only what is in the files.
@@ -1935,21 +1937,67 @@ class Agent:
             ),
         },
     ]
-    try:
-      reply = await self.stream(messages, "none", self.finish_margin)
-      await self.report(reply)
-    except Exception as exc:  # the check is optional: never fail the run on it
-      await self.session.log(f"independent check failed to run: {str(exc)[:200]}")
-      return []
-    # gpt-oss often leaves the answer in its reasoning with empty text
-    text = visible(reply.text) or reply.reasoning or ""
-    passed, failures = parse_checklist(text)
-    await self.session.log(
-        f"independent check: {passed} pass, {len(failures)} fail,"
-        f" finish={reply.finish}, text {len(reply.text)} chars,"
-        f" reasoning {len(reply.reasoning)} chars; {text[:200]!r}"
-    )
+    passed, failures = 0, []
+    for attempt in (1, 2):  # a reply with no verdicts gets one retry
+      try:
+        reply = await self.ask_checker(messages)
+        await self.report(reply)
+      except Exception as exc:  # the check is optional: never fail the run on it
+        await self.session.log(
+            f"independent check failed to run: {str(exc)[:200]}"
+        )
+        return []
+      # gpt-oss often leaves the answer in its reasoning with empty text
+      text = visible(reply.text) or reply.reasoning or ""
+      passed, failures = parse_checklist(text)
+      await self.session.log(
+          f"independent check (attempt {attempt}): {passed} pass,"
+          f" {len(failures)} fail, finish={reply.finish}, text"
+          f" {len(reply.text)} chars, reasoning {len(reply.reasoning)} chars;"
+          f" {text[:200]!r}"
+      )
+      if passed or failures:
+        break
     return failures[:CHECK_MAX_FAILURES]
+
+  async def ask_checker(self, messages: list[dict[str, Any]]) -> Reply:
+    """One plain model call for the independent checker.
+
+    No tools are offered: with the agent's tools listed and tool_choice
+    "none", gpt-oss tended to end with reasoning only and no answer.
+
+    Returns:
+      The reply (text, reasoning, usage, finish reason).
+
+    Raises:
+      OutOfTime: If too little time is left for a check.
+      openai.OpenAIError, asyncio.TimeoutError: If the call fails.
+    """
+    left = self.session.time_left()
+    limit = CHECK_TIMEOUT_SEC if left is None else min(
+        CHECK_TIMEOUT_SEC, left - self.finish_margin - 120
+    )
+    if limit < 60:
+      raise OutOfTime("too little time left for an independent check")
+    resp = await asyncio.wait_for(
+        client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            **self.effort,
+            **{self.token_limit: CHECK_MAX_TOKENS},
+        ),
+        timeout=limit,
+    )
+    reply = Reply()
+    choice = resp.choices[0]
+    reply.text = choice.message.content or ""
+    reply.reasoning = (
+        getattr(choice.message, "reasoning_content", None)
+        or getattr(choice.message, "reasoning", None)
+        or ""
+    )
+    reply.finish, reply.usage = choice.finish_reason, resp.usage
+    return reply
 
   async def missing_deliverables(self) -> list[str]:
     """Lists deliverable files named in the instruction that do not exist yet.

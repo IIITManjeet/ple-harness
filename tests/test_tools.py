@@ -243,8 +243,9 @@ def checker_agent(reply_text=None, files="=== /w/output/memo.md\nSettlement 18 m
   a.finish_margin = 60
   seen = {}
 
-  async def stream(messages, tool_choice, reserve, head=None):
+  async def stream(messages, tool_choice=None, reserve=None, head=None):
     seen["messages"], seen["tool_choice"] = messages, tool_choice
+    seen["calls"] = seen.get("calls", 0) + 1
     if fail:
       raise RuntimeError("endpoint down")
     r = serve.Reply()
@@ -260,7 +261,7 @@ def checker_agent(reply_text=None, files="=== /w/output/memo.md\nSettlement 18 m
   async def log(msg):
     seen.setdefault("log", []).append(msg)
 
-  a.stream, a.report, a.deliverable_texts = stream, report, deliverable_texts
+  a.ask_checker, a.report, a.deliverable_texts = stream, report, deliverable_texts
   a.session.log = log
   return a, seen
 
@@ -277,7 +278,7 @@ def test_independent_check_returns_failures_only():
   # the checker sees only the task and the files, never the agent's conversation
   user = seen["messages"][1]["content"]
   assert "Write output/memo.md" in user and "Settlement 18 mm." in user
-  assert seen["tool_choice"] == "none" and seen.get("reported")
+  assert seen.get("reported") and seen["calls"] == 1
 
 
 def test_independent_check_all_pass():
@@ -325,13 +326,13 @@ def test_deliverable_texts_only_new_files(tmp_path, monkeypatch):
 
 def test_independent_check_reads_reasoning_and_tables():
   a, seen = checker_agent("")
-  async def stream(messages, tool_choice, reserve, head=None):
+  async def stream(messages):
     r = serve.Reply()
     r.text, r.reasoning = "", ("| 1 | PASS | memo exists |\n"
                                 "| 2 | FAIL | allowable limit missing in section 3 |\n"
                                 "**FAIL:** units missing on table 2")
     return r
-  a.stream = stream
+  a.ask_checker = stream
   failures = asyncio.run(a.independent_check())
   assert failures == ["allowable limit missing in section 3", "units missing on table 2"]
   assert "1 pass, 2 fail" in seen["log"][-1]
@@ -371,3 +372,9 @@ def test_deliverable_texts_marks_cut_files(monkeypatch):
   a.session.exec, a.read_file = exec_, read_file
   text = asyncio.run(a.deliverable_texts(limit_chars=3000))
   assert "more characters of this file not shown" in text and "do not FAIL" in text
+
+
+def test_independent_check_retries_once_without_verdicts():
+  a, seen = checker_agent("I will now check the files.")
+  assert asyncio.run(a.independent_check()) == []
+  assert seen["calls"] == 2
