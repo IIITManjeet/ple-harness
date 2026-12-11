@@ -321,3 +321,53 @@ def test_deliverable_texts_only_new_files(tmp_path, monkeypatch):
   text = asyncio.run(a.deliverable_texts())
   assert "Allowable settlement 25 mm." in text and "given.txt" not in text
   assert text.index("memo.md") < text.index("calc.py")  # documents before scripts
+
+
+def test_independent_check_reads_reasoning_and_tables():
+  a, seen = checker_agent("")
+  async def stream(messages, tool_choice, reserve, head=None):
+    r = serve.Reply()
+    r.text, r.reasoning = "", ("| 1 | PASS | memo exists |\n"
+                                "| 2 | FAIL | allowable limit missing in section 3 |\n"
+                                "**FAIL:** units missing on table 2")
+    return r
+  a.stream = stream
+  failures = asyncio.run(a.independent_check())
+  assert failures == ["allowable limit missing in section 3", "units missing on table 2"]
+  assert "1 pass, 2 fail" in seen["log"][-1]
+
+
+def test_parse_checklist_real_table_format():
+  # the shape gpt-oss actually produced on frame-extension-method (2026-12-11)
+  text = """**Task-requirement checklist**
+
+| # | Requirement (yes / no) | Evidence / comment |
+|---|------------------------|--------------------|
+| 1 | **output/submission.zip exists** | **FAIL** – No `submission.zip` file is listed. |
+| 2 | `construction_sequence.csv` is present | **PASS** – File listed |
+| 4 | Every activity represented | **PASS (tentative)** – a row per activity type |
+| 6 | stability ratio column filled | **FAIL** | column `ratio` empty in 12 rows |
+"""
+  passed, failures = serve.parse_checklist(text)
+  assert passed == 2
+  assert failures == ["output/submission.zip exists - No submission.zip file is listed.",
+                      "stability ratio column filled - column ratio empty in 12 rows"]
+
+
+def test_parse_checklist_lines():
+  passed, failures = serve.parse_checklist(
+      "PASS: a - ok\n- FAIL: limit missing - memo\n3. **FAIL:** units - table 2\nNot a FAIL line here")
+  assert passed == 1 and failures == ["limit missing - memo", "units - table 2"]
+
+
+def test_deliverable_texts_marks_cut_files(monkeypatch):
+  a = bare_agent()
+  a.session.workdir = "/w"
+  a.session.instruction = ""
+  async def exec_(cmd, timeout_sec=60):
+    return {"output": "/w/output/big.csv\n", "exit_code": 0}
+  async def read_file(path):
+    return "row\n" * 5000
+  a.session.exec, a.read_file = exec_, read_file
+  text = asyncio.run(a.deliverable_texts(limit_chars=3000))
+  assert "more characters of this file not shown" in text and "do not FAIL" in text

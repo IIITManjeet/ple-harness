@@ -186,7 +186,9 @@ criterion the result must meet.
 2. For each check write one line: `PASS: <check> - <evidence: file and a short quote or value>` \
 or `FAIL: <check> - <what is missing or wrong, and where>`. Missing evidence is a FAIL. A \
 placeholder, an unsupported number or a result without its calculation is a FAIL.
-3. Be strict and specific: a FAIL must say exactly what to add or correct."""
+3. Be strict and specific: a FAIL must say exactly what to add or correct.
+Long files are shown cut, marked "[... N more characters ...]": judge only the part shown and never \
+FAIL a check because rows or content may be in the part not shown."""
 CHECK_FEEDBACK = """An independent checker compared your delivered files with the task's \
 requirements. It saw only the task and your files, not your reasoning, and found these \
 requirements not met:
@@ -1299,6 +1301,48 @@ class MCPServer(taskbridge.MCPClient):
     return f"error: {text}" if result.get("isError") else text
 
 
+def parse_checklist(text: str) -> tuple[int, list[str]]:
+  """Reads the independent checker's verdicts.
+
+  Accepts `PASS:`/`FAIL:` lines (bullets and bold allowed) and markdown table
+  rows with a cell that starts with PASS or FAIL (the requirement in the
+  cells before it, the evidence in that cell and after).
+
+  Returns:
+    (number of passed checks, failed checks as "requirement - evidence").
+  """
+  passed, failures = 0, []
+  for raw in text.splitlines():
+    line = raw.strip()
+    if line.count("|") >= 2:
+      cells = [c.strip().strip("*`_ ").strip() for c in line.strip("|").split("|")]
+      hit = next(
+          (i for i, c in enumerate(cells) if re.match(r"(PASS|FAIL)\b", c, re.I)),
+          None,
+      )
+      if hit is None:
+        continue
+      if cells[hit][:4].upper() == "PASS":
+        passed += 1
+        continue
+      need = " ".join(c for c in cells[:hit] if c and not c.isdigit())
+      why = " ".join(
+          [re.sub(r"^FAIL\W*", "", cells[hit], flags=re.I)] + cells[hit + 1:]
+      ).strip(" -–—:")
+      item = re.sub(r"[*`]", "", f"{need} - {why}" if need else why).strip(" -")
+    else:
+      m = re.match(r"^[\W\d]*?(PASS|FAIL)\b\W*(.*)$", line)
+      if not m:
+        continue
+      if m.group(1) == "PASS":
+        passed += 1
+        continue
+      item = re.sub(r"[*`]", "", m.group(2)).strip()
+    if len(item) > 3:
+      failures.append(item[:400])
+  return passed, failures
+
+
 class Reply:
   """Accumulates a streamed chat-completion response and its tool calls."""
 
@@ -1855,7 +1899,13 @@ class Agent:
         text = await self.read_file(p)
       except Exception as exc:  # one unreadable file must not stop the check
         text = f"(could not read: {exc})"
-      blocks.append(f"=== {p}\n{text[:share]}")
+      cut = (
+          f"\n[... {len(text) - share} more characters of this file not shown:"
+          " do not FAIL anything that could be in the part not shown]"
+          if len(text) > share
+          else ""
+      )
+      blocks.append(f"=== {p}\n{text[:share]}{cut}")
     return "\n\n".join(blocks)
 
   async def independent_check(self) -> list[str]:
@@ -1891,13 +1941,15 @@ class Agent:
     except Exception as exc:  # the check is optional: never fail the run on it
       await self.session.log(f"independent check failed to run: {str(exc)[:200]}")
       return []
-    text = visible(reply.text)
-    failures = [
-        re.sub(r"^\W*FAIL\W*", "", line).strip()
-        for line in text.splitlines()
-        if re.match(r"^\W*FAIL\b", line.strip())
-    ]
-    return [f for f in failures if f][:CHECK_MAX_FAILURES]
+    # gpt-oss often leaves the answer in its reasoning with empty text
+    text = visible(reply.text) or reply.reasoning or ""
+    passed, failures = parse_checklist(text)
+    await self.session.log(
+        f"independent check: {passed} pass, {len(failures)} fail,"
+        f" finish={reply.finish}, text {len(reply.text)} chars,"
+        f" reasoning {len(reply.reasoning)} chars; {text[:200]!r}"
+    )
+    return failures[:CHECK_MAX_FAILURES]
 
   async def missing_deliverables(self) -> list[str]:
     """Lists deliverable files named in the instruction that do not exist yet.
