@@ -227,6 +227,20 @@ def _ifc_with_wall(degenerate):
   return m
 
 
+def test_validate_explains_spatial_tree_errors(tmp_path):
+  # the project aggregating itself breaks two EXPRESS rules; the report says how to fix it
+  pytest.importorskip("ifcopenshell.geom")
+  import ifcopenshell.guid
+  m = _ifc_with_wall(False)
+  proj = m.by_type("IfcProject")[0]
+  m.createIfcRelAggregates(ifcopenshell.guid.new(), None, None, None, proj, [proj])
+  m.write(str(tmp_path / "model.ifc"))
+  found = [l for l in validate(tmp_path) if "schema/EXPRESS" in l]
+  assert found, validate(tmp_path)
+  assert "How to fix" in found[0] and "self-aggregation" in found[0]
+  assert "IfcProject is the root" in found[0]
+
+
 @pytest.mark.parametrize("degenerate", [False, True])
 def test_validate_builds_ifc_geometry(tmp_path, degenerate):
   # schema-valid IFC whose Body cannot be built is reported; a normal wall is not

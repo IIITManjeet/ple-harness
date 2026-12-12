@@ -378,8 +378,30 @@ def check_ifc(path, label):
         # the full record names the entity, instance and attribute, not just the rule
         first = "; ".join(" ".join(f"{k}={v}" for k, v in e.items() if k != "level")[:300]
                           for e in errs[:3])
-        report(label, f"{len(errs)} schema/EXPRESS errors, first: {first}")
+        # hints first: report() cuts each line at 900 characters
+        report(label, f"{len(errs)} schema/EXPRESS errors{ifc_hints(errs)}. First: {first}")
     check_ifc_geometry(f, label)
+def ifc_hints(errs):
+    # raw EXPRESS rule text is easy to misread (an agent once made the project aggregate
+    # itself to "satisfy" a Decomposes rule): add the plain fix for the common violations
+    text = " ".join(str(e) for e in errs)
+    hints = []
+    if "relatingobject == temp" in text.lower() or "RelatingObject == temp" in text:
+        hints.append("an IfcRelAggregates lists its own RelatingObject among its RelatedObjects: "
+                     "delete that self-aggregation")
+    if "Decomposes" in text and "IfcProject" in text:
+        hints.append("IfcProject is the root of the spatial tree: it may only be the "
+                     "RelatingObject (project -> site), never in any RelatedObjects")
+    elif "Decomposes" in text:
+        hints.append("every IfcSite, IfcBuilding and IfcBuildingStorey must be a RelatedObject of "
+                     "exactly one IfcRelAggregates, chained project -> site -> building -> storey")
+    if "ContainedInStructure" in text:
+        hints.append("each element may sit in only one IfcRelContainedInSpatialStructure")
+    if not hints:
+        return ""
+    return (". How to fix: " + "; ".join(hints) + ". Simplest: build the tree with "
+            "ifcopenshell.api.aggregate.assign_object(model, relating_object=parent, products=[child]) "
+            "and place elements with ifcopenshell.api.spatial.assign_container")
 def check_ifc_geometry(f, label):
     # schema-valid files can still hold geometry no viewer or checker can build
     # (malformed point lists, zero-length edges, open profiles): build every Body
