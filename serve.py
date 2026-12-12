@@ -1632,6 +1632,7 @@ class Agent:
     checks = 0  # independent checks run when the agent claims to be done
     check_fails = 0  # failures the last independent check found
     self.last_summary = ""  # latest real (not give-up) summary text
+    self.check_todo = []  # checker failures not yet given as a step
     # files newer than this marker are the agent's work (for independent_check)
     try:
       await self.session.exec(f"touch {START_MARKER}", timeout_sec=30)
@@ -1826,12 +1827,17 @@ class Agent:
                 f"independent check {checks}: {len(failures)} failed, not"
                 f" fewer than {check_fails}: no more checks"
             )
+            # its items become stall steps, one at a time
+            self.check_todo = failures
             checks, failures = MAX_CHECKS, []
+          else:
+            self.check_todo = failures[CHECK_FEEDBACK_ITEMS:]
           check_fails = len(failures) or check_fails
-          await self.session.log(
-              f"independent check {checks}: "
-              + (f"{len(failures)} failed" if failures else "passed or unavailable")
-          )
+          if not self.check_todo or failures:
+            await self.session.log(
+                f"independent check {checks}: "
+                + (f"{len(failures)} failed" if failures else "passed or unavailable")
+            )
           if failures:
             stalls, nudges, worked = 0, 0, 0
             self.messages.append({
@@ -2874,8 +2880,17 @@ class Agent:
 
     When the task's drawings are images and the model stopped, the first
     steps are commands on those very images (models give up on rasters,
-    calling them unreadable); then the general STALL_STEPS.
+    calling them unreadable); then the general STALL_STEPS. Failures an
+    independent check found that were not yet sent come first, one per step.
     """
+    todo = getattr(self, "check_todo", None)
+    if todo:
+      return (
+          "fix this one item an independent check of your files found (it saw"
+          f" only the task and your files): {todo.pop(0)}. Find the facts in"
+          " the project documents, correct the file and the script that writes"
+          " it, re-open the file to confirm, then answer with your summary."
+      )
     if self.symbols_installed and self.images_read:
       legend = next((p for p in self.images_read if "legend" in p.lower()),
                     self.images_read[0])

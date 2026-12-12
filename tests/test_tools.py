@@ -442,3 +442,11 @@ def test_final_text_keeps_the_last_real_summary():
 def test_check_feedback_format():
   msg = serve.CHECK_FEEDBACK.format(minutes=20, passed=18, total=21, failures="- a\n- b")
   assert "18 of 21 checks pass" in msg and "- b" in msg
+
+
+def test_stall_steps_hand_out_checker_items_one_at_a_time():
+  a = bare_agent()
+  a.check_todo = ["limit missing in memo section 3", "units missing in table 2"]
+  s1, s2 = a.stall_step(1), a.stall_step(1)
+  assert "limit missing in memo section 3" in s1 and "units missing in table 2" in s2
+  assert a.check_todo == [] and a.stall_step(1) == serve.STALL_STEPS[0]
