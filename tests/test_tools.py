@@ -146,6 +146,34 @@ def test_validate_checks_zip_members(tmp_path):
   assert "run.py: uses names that are never defined" in found
 
 
+def test_validate_flags_stale_zip(tmp_path):
+  # the zip was built, then takeoff.csv was edited: the grader would read the old copy
+  out, other = tmp_path / "output", tmp_path / "work_output"
+  out.mkdir(); other.mkdir()
+  rows = "type_mark,description,quantity\nR1,Duplex,13\n"
+  with zipfile.ZipFile(out / "submission.zip", "w") as z:
+    z.writestr("takeoff.csv", rows.replace("13", "12"))
+    z.writestr("basis.md", "Counted per C1.\n")
+  old = os.path.getmtime(out / "submission.zip") - 60
+  os.utime(out / "submission.zip", (old, old))
+  (out / "takeoff.csv").write_text(rows, encoding="utf-8")
+  (other / "basis.md").write_text("Counted per C1 and C2.\n", encoding="utf-8")
+  r = subprocess.run([sys.executable, "-c", VALIDATE, str(out), str(other)],
+                     capture_output=True, text=True, timeout=300)
+  found = [l for l in r.stdout.splitlines() if "out-of-date" in l]
+  assert len(found) == 1 and "takeoff.csv (older than" in found[0] and "basis.md" in found[0]
+
+
+def test_validate_fresh_zip_is_not_stale(tmp_path):
+  # loose files identical to the members (line endings aside) are fine even if newer
+  (tmp_path / "takeoff.csv").write_bytes(b"type_mark,quantity\r\nR1,13\r\n")
+  with zipfile.ZipFile(tmp_path / "submission.zip", "w") as z:
+    z.writestr("takeoff.csv", "type_mark,quantity\nR1,13\n")
+  old = os.path.getmtime(tmp_path / "submission.zip") - 60
+  os.utime(tmp_path / "submission.zip", (old, old))
+  assert [l for l in validate(tmp_path) if "out-of-date" in l] == []
+
+
 def test_validate_scope_aware_names(tmp_path):
   # names bound by args, comprehensions, except, global and nested defs are not flagged
   (tmp_path / "s.py").write_text(

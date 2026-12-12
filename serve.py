@@ -542,6 +542,29 @@ def check_csv(p, text):
                 pass
         if vals and all(v == 0 for v in vals):
             report(p, f"every value in column {col!r} is 0: the file looks like a placeholder, not a result")
+def _norm(b):
+    return b"\n".join(l.rstrip() for l in b.replace(b"\r", b"").strip().split(b"\n"))
+def stale_zip(p, z):
+    # a zip built before its files were last edited submits the old versions: compare each
+    # member with a newer same-named file next to the zip or in another output folder
+    zt = os.path.getmtime(p)
+    places = [os.path.dirname(p)] + [r for r in sys.argv[1:] if os.path.isdir(r)]
+    stale = []
+    for n in z.namelist():
+        if n.endswith("/"):
+            continue
+        for d in dict.fromkeys(places):
+            f = os.path.join(d, os.path.basename(n))
+            try:
+                if os.path.getmtime(f) > zt + 1 and _norm(open(f, "rb").read()) != _norm(z.read(n)):
+                    stale.append(f"{n} (older than {f})")
+                    break
+            except OSError:
+                continue
+    if stale:
+        report(p, "holds out-of-date copies of files you edited after building it: "
+               + ", ".join(stale[:6]) + ". The grader reads only the zip: re-create it from the "
+               "final files (in the folder the task names) and check its members again")
 for root in sys.argv[1:]:
     if not os.path.isdir(root):
         continue
@@ -590,6 +613,7 @@ for root in sys.argv[1:]:
                         bad = z.testzip()
                         if bad:
                             report(p, f"corrupt member {bad}")
+                        stale_zip(p, z)
                         for n in z.namelist():
                             e = os.path.splitext(n)[1].lower()
                             if e == ".csv":
