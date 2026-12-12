@@ -191,6 +191,11 @@ placeholder, an unsupported number or a result without its calculation is a FAIL
 3. Be strict and specific: a FAIL must say exactly what to add or correct.
 Long files are shown cut, marked "[... N more characters ...]": judge only the part shown and never \
 FAIL a check because rows or content may be in the part not shown."""
+MAX_EMPTY_NUDGES = 6  # times an agent that wrote no file is sent back
+NOTHING_WRITTEN_PROMPT = """You have not saved any file yet, so this run would score zero, and you \
+still have about {minutes} minutes. Write your answer now with write_file, where the task says \
+to save it (for example under `output/`): a complete first version with the results you have \
+worked out so far, then improve it and end with your summary."""
 CHECK_FEEDBACK_ITEMS = 6  # failures sent back per check (more discourage the agent)
 GIVE_UP = re.compile(
     r"\b(can ?not|can't|unable to|not able to|could ?n[o']t)\b[^.\n]{0,40}"
@@ -1631,6 +1636,7 @@ class Agent:
     self.budget = self.session.time_left()  # seconds at the start
     checks = 0  # independent checks run when the agent claims to be done
     check_fails = 0  # failures the last independent check found
+    empty_nudges = 0  # times sent back for ending with no file written
     self.last_summary = ""  # latest real (not give-up) summary text
     self.check_todo = []  # checker failures not yet given as a step
     # files newer than this marker are the agent's work (for independent_check)
@@ -1889,8 +1895,29 @@ class Agent:
               ),
           })
           continue
+        if (
+            left is not None
+            and left > MISSING_GUARD_SEC
+            and empty_nudges < MAX_EMPTY_NUDGES
+            and not await self.wrote_anything()
+        ):
+          # tasks that name only an output folder escape the deliverable
+          # check: never end early with no file written at all
+          empty_nudges, stalls, nudges = empty_nudges + 1, 0, 0
+          await self.session.log(
+              f"ending with no file written: sent back ({empty_nudges})"
+          )
+          self.messages.append({
+              "role": "user",
+              "content": NOTHING_WRITTEN_PROMPT.format(minutes=int(left // 60)),
+          })
+          continue
         if visible(reply.text) or nudges >= 2:
-          return text or self.session.final_message
+          final = text or self.session.final_message
+          if not final:
+            # never end without a final message: graders read it
+            final = await self.finish("You have not given a final message.")
+          return final
         nudges += 1  # only consecutive empty turns end the run
         self.messages.append({
             "role": "user",
@@ -1966,6 +1993,29 @@ class Agent:
       )
       blocks.append(f"=== {p}\n{text[:share]}{cut}")
     return "\n\n".join(blocks)
+
+  async def wrote_anything(self) -> bool:
+    """Whether any file under the working directory or the deliverable
+    folders changed since the task started (START_MARKER).
+
+    Returns True when the check cannot run, so it never blocks an ending.
+    """
+    roots = {self.session.workdir}
+    for m in DELIVERABLE.finditer(self.session.instruction or ""):
+      p = m.group(1)
+      roots.add(p.rstrip("/") if p.endswith("/") else posixpath.dirname(p))
+    find = " ".join(shlex.quote(r) for r in sorted(roots))
+    try:
+      result = await self.session.exec(
+          f"test -e {START_MARKER} || exit 3; find {find} -type f -newer"
+          f" {START_MARKER} -not -path '*/.*' 2>/dev/null | head -1",
+          timeout_sec=60,
+      )
+    except taskbridge.TaskError:
+      return True
+    if result.get("exit_code") not in (0, None):
+      return True
+    return bool((result.get("output") or "").strip())
 
   async def independent_check(self) -> list[str]:
     """Checks the deliverables against the task in a fresh context.

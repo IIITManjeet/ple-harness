@@ -450,3 +450,28 @@ def test_stall_steps_hand_out_checker_items_one_at_a_time():
   s1, s2 = a.stall_step(1), a.stall_step(1)
   assert "limit missing in memo section 3" in s1 and "units missing in table 2" in s2
   assert a.check_todo == [] and a.stall_step(1) == serve.STALL_STEPS[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake session runs bash")
+def test_wrote_anything(tmp_path, monkeypatch):
+  import time as _time
+  marker = tmp_path / "marker"
+  monkeypatch.setattr(serve, "START_MARKER", str(marker))
+  work = tmp_path / "work"
+  work.mkdir()
+  (work / "brief.md").write_text("task input")
+  a = bare_agent()
+  a.session.workdir = str(work)
+  a.session.instruction = "Save the files under `output/` in this workspace."
+  assert asyncio.run(a.wrote_anything())  # no marker: never blocks the ending
+  _time.sleep(1.1)
+  marker.write_text("")
+  _time.sleep(1.1)
+  assert not asyncio.run(a.wrote_anything())
+  (work / "output").mkdir()
+  (work / "output" / "memo.md").write_text("answer")
+  assert asyncio.run(a.wrote_anything())
+
+
+def test_nothing_written_prompt_formats():
+  assert "20 minutes" in serve.NOTHING_WRITTEN_PROMPT.format(minutes=20)
