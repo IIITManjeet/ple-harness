@@ -213,6 +213,51 @@ def test_validate_runs_ifc_script_from_an_empty_folder(tmp_path):
   assert found and "empty temporary folder" in found[0] and "relative path" in found[0], found
 
 
+HAND_IFC = """ISO-10303-21;
+HEADER;
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'p',$,$,$,$,$,$);
+#5=IFCCARTESIANPOINT((0.,0.,0.));
+#6=IFCAXIS2PLACEMENT3D(#5,$,$);
+#7=IFCLOCALPLACEMENT($,#6);
+#8=IFCEXTRUDEDAREASOLID($,#6,$,0);
+#9=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#8));
+#10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9));
+#11=IFCBUILDING('DH_P1',$,'DH P1 #3',$,$,#10,$,$,$,$,$,$);
+#12=IFCSITE('2YvctVUKr0kugbFTf53O9L',$,'s',$,$,##7,$,$,$,$,$,$,$,$);
+ENDSEC;
+END-ISO-10303-21;
+"""
+
+
+def validate_without_ifcopenshell(folder):
+  code = "import sys\nsys.modules['ifcopenshell'] = None\n" + VALIDATE
+  r = subprocess.run([sys.executable, "-c", code, str(folder)], capture_output=True,
+                     text=True, timeout=300)
+  return [l for l in r.stdout.splitlines() if l.startswith("INVALID")]
+
+
+def test_validate_checks_ifc_text_without_ifcopenshell(tmp_path):
+  # task images may lack ifcopenshell: hand-written STEP is still checked
+  (tmp_path / "model.ifc").write_text(HAND_IFC, encoding="utf-8")
+  found = validate_without_ifcopenshell(tmp_path)
+  assert len(found) == 1, found
+  msg = found[0]
+  assert "`##n`" in msg and "attributes are shifted" in msg and "no profile" in msg
+  # GUID and attribute-count notes come after the problems that break the model
+  if "GlobalId" in msg:
+    assert msg.index("attributes are shifted") < msg.index("GlobalId")
+  assert "#3" not in msg.split("do not exist")[-1][:20]  # '#3' inside a name is not a reference
+
+
+def test_validate_ifc_text_passes_a_valid_model(tmp_path):
+  pytest.importorskip("ifcopenshell.api")
+  _ifc_with_wall(False).write(str(tmp_path / "model.ifc"))
+  assert validate_without_ifcopenshell(tmp_path) == []
+
+
 def _ifc_with_wall(degenerate):
   import ifcopenshell.api.context
   import ifcopenshell.api.geometry

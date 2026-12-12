@@ -363,10 +363,112 @@ problems = []
 def report(p, msg):
     problems.append(p)
     print(f"INVALID {p}: {msg}"[:900])
+def step_args(s):
+    # top-level arguments of a STEP entity's parameter list, quotes and nesting respected
+    out, depth, cur, i, q = [], 0, [], 0, False
+    while i < len(s):
+        c = s[i]
+        if q:
+            cur.append(c)
+            if c == "'":
+                if i + 1 < len(s) and s[i + 1] == "'":
+                    cur.append("'"); i += 1
+                else:
+                    q = False
+        elif c == "'":
+            q = True; cur.append(c)
+        elif c == "(":
+            depth += 1; cur.append(c)
+        elif c == ")":
+            depth -= 1; cur.append(c)
+        elif c == "," and depth == 0:
+            out.append("".join(cur).strip()); cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if cur or out:
+        out.append("".join(cur).strip())
+    return out
+# IfcProduct subtypes checked without ifcopenshell: ObjectPlacement is argument 6, Representation 7
+STEP_PRODUCTS = {"IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY", "IFCSPACE", "IFCBUILDINGELEMENTPROXY",
+                 "IFCWALL", "IFCWALLSTANDARDCASE", "IFCSLAB", "IFCCOLUMN", "IFCBEAM", "IFCFOOTING",
+                 "IFCPILE", "IFCROOF", "IFCDOOR", "IFCWINDOW", "IFCMEMBER", "IFCPLATE",
+                 "IFCFLOWSEGMENT", "IFCFLOWFITTING", "IFCFLOWTERMINAL", "IFCDUCTSEGMENT",
+                 "IFCPIPESEGMENT", "IFCCABLECARRIERSEGMENT", "IFCCABLESEGMENT", "IFCFURNISHINGELEMENT",
+                 "IFCDISTRIBUTIONELEMENT", "IFCENERGYCONVERSIONDEVICE", "IFCUNITARYEQUIPMENT",
+                 "IFCELECTRICDISTRIBUTIONBOARD", "IFCTRANSPORTELEMENT", "IFCGEOGRAPHICELEMENT"}
+STEP_ARGC = {"IFCSITE": 14, "IFCBUILDING": 12, "IFCBUILDINGSTOREY": 10, "IFCPROJECT": 9,
+             "IFCEXTRUDEDAREASOLID": 4, "IFCSHAPEREPRESENTATION": 4, "IFCPRODUCTDEFINITIONSHAPE": 3,
+             "IFCLOCALPLACEMENT": 2, "IFCAXIS2PLACEMENT3D": 3, "IFCRELAGGREGATES": 6,
+             "IFCRELCONTAINEDINSPATIALSTRUCTURE": 6, "IFCCARTESIANPOINT": 1, "IFCDIRECTION": 1,
+             "IFCRECTANGLEPROFILEDEF": 5, "IFCARBITRARYCLOSEDPROFILEDEF": 3, "IFCPOLYLINE": 1}
+GUID = re.compile(r"^'[0-9A-Za-z_$]{22}'$")
+def check_ifc_text(path, label):
+    # the task image may lack ifcopenshell (and the network to install it) while the grader
+    # has it: check the STEP text itself for the mistakes hand-written IFC files make
+    text = open(path, encoding="utf-8", errors="replace").read()
+    start = text.find("DATA;")
+    data = text[start + 5:] if start >= 0 else text
+    ents = {}
+    # an entity may span lines; it ends at ");" followed by the next entity or ENDSEC
+    for m in re.finditer(r"#(\d+)\s*=\s*([A-Za-z0-9_]+)\s*\((.*?)\)\s*;\s*(?=#\d|ENDSEC|$)", data, re.S):
+        ents[int(m.group(1))] = (m.group(2).upper(), " ".join(m.group(3).split()))
+    if not ents:
+        report(label, "holds no `#n=IFCENTITY(...);` lines in its DATA section: not an IFC model")
+        return
+    issues = []
+    bare = re.sub(r"'(?:[^']|'')*'", "''", data)  # references inside strings do not count
+    if re.search(r"##\d", bare):
+        issues.append("malformed references written as `##n` (a reference is `#n`)")
+    dangling = sorted({int(r) for r in re.findall(r"(?<![#\w])#(\d+)(?!\s*=)", bare)} - set(ents))
+    if dangling:
+        issues.append(f"references to entities that do not exist: #{', #'.join(map(str, dangling[:5]))}")
+    products, with_body = 0, 0
+    for n, (typ, body) in ents.items():
+        args = step_args(body)
+        want = STEP_ARGC.get(typ)
+        if want and len(args) != want:
+            issues.append(f"#{n}={typ} has {len(args)} attributes, IFC needs {want}")
+        if typ == "IFCEXTRUDEDAREASOLID" and len(args) == 4:
+            if not args[0].startswith("#"):
+                issues.append(f"#{n}=IFCEXTRUDEDAREASOLID has no profile (SweptArea is {args[0]})")
+            try:
+                if float(args[3]) <= 0:
+                    issues.append(f"#{n}=IFCEXTRUDEDAREASOLID depth {args[3]} must be > 0")
+            except ValueError:
+                pass
+        if typ in STEP_PRODUCTS or typ == "IFCPROJECT":
+            if args and not GUID.match(args[0]):
+                issues.append(f"#{n}={typ} GlobalId {args[0][:30]} is not a 22-character IFC GUID")
+        if typ in STEP_PRODUCTS and len(args) >= 7:
+            products += 1
+            place, rep = args[5], args[6]
+            for what, ref, kind in (("ObjectPlacement", place, "IFCLOCALPLACEMENT"),
+                                    ("Representation", rep, "IFCPRODUCTDEFINITIONSHAPE")):
+                if ref.startswith("#") and ref[1:].isdigit() and int(ref[1:]) in ents:
+                    got = ents[int(ref[1:])][0]
+                    if got != kind:
+                        issues.append(f"#{n}={typ} {what} (attribute {6 if what[0] == 'O' else 7}) "
+                                      f"points to {got}, which must be an {kind}: attributes are shifted")
+            if rep.startswith("#"):
+                with_body += 1
+    if products and not with_body:
+        issues.append(f"none of its {products} products has a Representation, so it holds no 3D geometry")
+    if issues:
+        # what breaks the model first (references, shifted attributes, geometry), then the rest
+        minor = ("GlobalId", "attributes, IFC needs")
+        seen_i = list(dict.fromkeys(issues))
+        seen_i = [i for i in seen_i if not any(k in i for k in minor)] +                  [i for i in seen_i if any(k in i for k in minor)]
+        report(label, f"{len(seen_i)} problems in the IFC text (ifcopenshell is not installed here, so "
+               "the grader's full check could not run; it will reject these): " + "; ".join(seen_i[:5])
+               + ". IFC4 IfcProduct attributes in order: GlobalId, OwnerHistory, Name, Description, "
+               "ObjectType, ObjectPlacement (#IfcLocalPlacement), Representation "
+               "(#IfcProductDefinitionShape), ...")
 def check_ifc(path, label):
     try:
         import ifcopenshell, ifcopenshell.validate
     except ImportError:
+        check_ifc_text(path, label)
         return
     log = ifcopenshell.validate.json_logger()
     f = ifcopenshell.open(path)
