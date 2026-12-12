@@ -191,9 +191,15 @@ placeholder, an unsupported number or a result without its calculation is a FAIL
 3. Be strict and specific: a FAIL must say exactly what to add or correct.
 Long files are shown cut, marked "[... N more characters ...]": judge only the part shown and never \
 FAIL a check because rows or content may be in the part not shown."""
+CHECK_FEEDBACK_ITEMS = 6  # failures sent back per check (more discourage the agent)
+GIVE_UP = re.compile(
+    r"\b(can ?not|can't|unable to|not able to|could ?n[o']t)\b[^.\n]{0,40}"
+    r"\b(finish|complete|provide|produce|do)\b",
+    re.I,
+)
 CHECK_FEEDBACK = """An independent checker compared your delivered files with the task's \
-requirements. It saw only the task and your files, not your reasoning, and found these \
-requirements not met:
+requirements (it saw only the task and your files). Most of the work is in place: {passed} of \
+{total} checks pass. These are not met yet, most important first:
 {failures}
 
 You still have about {minutes} minutes. Fix each item with your tools now: find the facts in the \
@@ -1303,6 +1309,33 @@ class MCPServer(taskbridge.MCPClient):
     return f"error: {text}" if result.get("isError") else text
 
 
+def zip_expectations(instruction: str) -> dict[str, list[str]]:
+  """The files a task says to put in a zip deliverable.
+
+  Reads a backticked `.zip` path and the backticked bare file names in the
+  table rows (`| `name.ext` | ...`) of the next 30 lines, as in "Write these
+  five files, then zip them (no enclosing folder) to `output/submission.zip`:"
+  followed by a table of the files.
+
+  Returns:
+    {zip path as written in the task: [file names]}; only zips with 2+ names.
+  """
+  lines = (instruction or "").splitlines()
+  found: dict[str, list[str]] = {}
+  for i, line in enumerate(lines):
+    zips = re.findall(r"`([^`\s]+\.zip)`", line)
+    if not zips or "zip" not in line.lower().replace(zips[0].lower(), ""):
+      continue
+    names = []
+    for row in lines[i + 1 : i + 31]:
+      m = re.match(r"^\s*\|\s*`([^`/\s]+\.[A-Za-z0-9]{1,5})`\s*\|", row)
+      if m and m.group(1) not in names and not m.group(1).endswith(".zip"):
+        names.append(m.group(1))
+    if len(names) >= 2:
+      found.setdefault(zips[0], names)
+  return found
+
+
 def parse_checklist(text: str) -> tuple[int, list[str]]:
   """Reads the independent checker's verdicts.
 
@@ -1597,6 +1630,8 @@ class Agent:
     stalls = 0  # turns in a row without a tool call while time remains
     self.budget = self.session.time_left()  # seconds at the start
     checks = 0  # independent checks run when the agent claims to be done
+    check_fails = 0  # failures the last independent check found
+    self.last_summary = ""  # latest real (not give-up) summary text
     # files newer than this marker are the agent's work (for independent_check)
     try:
       await self.session.exec(f"touch {START_MARKER}", timeout_sec=30)
@@ -1686,6 +1721,9 @@ class Agent:
         # message with null content and no tool calls.
         self.messages.append(reply.message())
       text = visible(head + reply.text)
+      if text and not GIVE_UP.search(text[:300]) and len(text) >= 150:
+        self.last_summary = text  # the latest real summary of the work
+      text = self.final_text(text)
       if text:
         self.session.final_message = text
       if not reply.calls:
@@ -1780,7 +1818,16 @@ class Agent:
           # the next concrete step (a model reviewing its own work in its own
           # context tends to accept it)
           checks += 1
-          failures = await self.independent_check()
+          failures, passed = await self.independent_check(), self.check_passed
+          if failures and len(failures) >= check_fails > 0:
+            # no fewer failures than the last check: the checker is noisy or
+            # the agent cannot fix them; more lists only discourage it
+            await self.session.log(
+                f"independent check {checks}: {len(failures)} failed, not"
+                f" fewer than {check_fails}: no more checks"
+            )
+            checks, failures = MAX_CHECKS, []
+          check_fails = len(failures) or check_fails
           await self.session.log(
               f"independent check {checks}: "
               + (f"{len(failures)} failed" if failures else "passed or unavailable")
@@ -1791,7 +1838,11 @@ class Agent:
                 "role": "user",
                 "content": CHECK_FEEDBACK.format(
                     minutes=int(left // 60),
-                    failures="\n".join(f"- {f}" for f in failures),
+                    passed=passed,
+                    total=passed + len(failures),
+                    failures="\n".join(
+                        f"- {f}" for f in failures[:CHECK_FEEDBACK_ITEMS]
+                    ),
                 ),
             })
             continue
@@ -1923,6 +1974,7 @@ class Agent:
       The failed requirements as short strings (empty when all passed or the
       check could not run).
     """
+    self.check_passed = 0
     files = await self.deliverable_texts()
     if not files:
       return ["No output files were written since the task started: write the deliverables."]
@@ -1958,6 +2010,7 @@ class Agent:
       )
       if passed or failures:
         break
+    self.check_passed = passed
     return failures[:CHECK_MAX_FAILURES]
 
   async def ask_checker(self, messages: list[dict[str, Any]]) -> Reply:
@@ -2058,7 +2111,44 @@ class Agent:
     except taskbridge.TaskError:
       return ""
     output = (result.get("output") or "").strip()
+    output = "\n".join(
+        part for part in (output, await self.zip_problems()) if part
+    )
     return output[:4000] if "INVALID" in output else ""
+
+  async def zip_problems(self) -> str:
+    """Reports zip deliverables that lack files the task says to zip.
+
+    Returns:
+      "INVALID <zip>: ..." lines, or "" (also when the zip does not exist yet:
+      missing_deliverables covers that).
+    """
+    lines = []
+    for path, names in zip_expectations(self.session.instruction).items():
+      full = self.path(path) if not path.startswith("/") else path
+      try:
+        result = await self.session.exec(
+            "python3 -c 'import sys,zipfile;"
+            " print(\"\\n\".join(zipfile.ZipFile(sys.argv[1]).namelist()))'"
+            f" {shlex.quote(full)}",
+            timeout_sec=60,
+        )
+      except taskbridge.TaskError:
+        continue
+      if result.get("exit_code") not in (0, None):
+        continue
+      members = {
+          posixpath.basename(m.strip())
+          for m in (result.get("output") or "").splitlines()
+      }
+      missing = [n for n in names if n not in members]
+      if missing:
+        lines.append(
+            f"INVALID {full}: the task says to zip {', '.join(names)}, but the"
+            f" zip lacks {', '.join(missing)}: add them (write them first if"
+            " needed) and re-create the zip"
+        )
+    return "\n".join(lines)
 
   async def finish(self, why: str) -> str:
     """Prompts the model for a final summary without tools when time is up.
@@ -2090,7 +2180,18 @@ class Agent:
       )
     except (CutOff, openai.OpenAIError, OutOfTime):
       text = ""
-    return text or self.session.final_message
+    return self.final_text(text) or self.session.final_message
+
+  def final_text(self, text: str) -> str:
+    """`text`, or the last real summary when `text` only gives up.
+
+    gpt-oss sometimes ends a long run with "I cannot complete this task" while
+    its files are written; graders read the final message, so a give-up never
+    replaces a summary of the delivered work.
+    """
+    if text and GIVE_UP.search(text[:300]) and getattr(self, "last_summary", ""):
+      return self.last_summary
+    return text
 
   async def connect_mcp(self) -> str:
     """Connects to the task's MCP servers and registers their tools.

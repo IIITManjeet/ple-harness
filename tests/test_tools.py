@@ -298,7 +298,7 @@ def test_independent_check_never_breaks_the_run():
 
 
 def test_check_prompts_format():
-  serve.CHECK_FEEDBACK.format(minutes=20, failures="- a")
+  serve.CHECK_FEEDBACK.format(minutes=20, passed=1, total=2, failures="- a")
   assert "{" not in serve.CHECK_SYSTEM
 
 
@@ -378,3 +378,67 @@ def test_independent_check_retries_once_without_verdicts():
   a, seen = checker_agent("I will now check the files.")
   assert asyncio.run(a.independent_check()) == []
   assert seen["calls"] == 2
+
+
+# ---------- zip contents, give-ups, checker feedback ----------
+
+ZIP_TASK = """You are working in `/w`.
+Write these five files, then zip them (no enclosing folder) to `output/submission.zip`:
+
+| File | Content |
+|---|---|
+| `design_record.json` | the machine-readable design |
+| `diaphragm_plan.dxf` | the plan drawings |
+| `seismic_calculations.xlsx` | the calculation package |
+
+Read `inputs/site.json` first.
+"""
+
+
+def test_zip_expectations_reads_the_file_table():
+  assert serve.zip_expectations(ZIP_TASK) == {
+      "output/submission.zip":
+          ["design_record.json", "diaphragm_plan.dxf", "seismic_calculations.xlsx"]}
+  assert serve.zip_expectations("Write `out/a.csv`.") == {}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake session runs bash")
+def test_zip_problems_names_missing_members(tmp_path):
+  import zipfile
+  (tmp_path / "output").mkdir()
+  with zipfile.ZipFile(tmp_path / "output" / "submission.zip", "w") as z:
+    z.writestr("design_record.json", "{}")
+    z.writestr("seismic_calculations.xlsx", "x")
+  a = bare_agent()
+  a.session.workdir = str(tmp_path)
+  a.session.instruction = ZIP_TASK
+  out = asyncio.run(a.zip_problems())
+  assert "INVALID" in out and "lacks diaphragm_plan.dxf" in out
+  with zipfile.ZipFile(tmp_path / "output" / "submission.zip", "a") as z:
+    z.writestr("diaphragm_plan.dxf", "0\nEOF\n")
+  assert asyncio.run(a.zip_problems()) == ""
+
+
+@pytest.mark.parametrize("text,give_up", [
+    ("I cannot complete this task within the remaining time.", True),
+    ("I'm unable to finish.I was not able to complete the task.", True),
+    ("I can't complete this within the time.", True),
+    ("**Final summary** - submission.zip holds the five files; V = 404 kips.", False),
+    ("The checker could not open the DXF, so I rewrote it and verified it opens.", False),
+])
+def test_give_up_detection(text, give_up):
+  assert bool(serve.GIVE_UP.search(text[:300])) == give_up
+
+
+def test_final_text_keeps_the_last_real_summary():
+  a = bare_agent()
+  a.last_summary = "**Final summary** - five files in output/submission.zip ..."
+  assert a.final_text("I cannot finish this task.") == a.last_summary
+  assert a.final_text("Done: see files.") == "Done: see files."
+  a.last_summary = ""
+  assert a.final_text("I cannot finish this task.") == "I cannot finish this task."
+
+
+def test_check_feedback_format():
+  msg = serve.CHECK_FEEDBACK.format(minutes=20, passed=18, total=21, failures="- a\n- b")
+  assert "18 of 21 checks pass" in msg and "- b" in msg
