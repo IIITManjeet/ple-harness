@@ -200,6 +200,19 @@ def test_validate_runs_ifc_script(tmp_path):
   assert found and "fails when run" in found[0] and "boom" in found[0]
 
 
+def test_validate_runs_ifc_script_from_an_empty_folder(tmp_path):
+  # inputs read by relative path exist next to the task, not where the grader runs the copy
+  pytest.importorskip("ifcopenshell")
+  (tmp_path / "input").mkdir()
+  (tmp_path / "input" / "tags.txt").write_text("RACK-A01")
+  out = tmp_path / "output"
+  out.mkdir()
+  (out / "solution.py").write_text(
+      "import os, sys, ifcopenshell\nprint(os.listdir('input'), sys.argv[1])\n", encoding="utf-8")
+  found = validate(out)
+  assert found and "empty temporary folder" in found[0] and "relative path" in found[0], found
+
+
 def _ifc_with_wall(degenerate):
   import ifcopenshell.api.context
   import ifcopenshell.api.geometry

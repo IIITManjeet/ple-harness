@@ -448,12 +448,15 @@ def run_ifc_script(p, text):
     # validates what it writes): run it into a scratch file, then validate that
     if "ifcopenshell" not in text or "sys.argv" not in text:
         return
-    import subprocess, tempfile
+    import shutil, subprocess, tempfile
+    # like the grader: a copy of the script alone in a fresh folder, run from there
+    # (a script that reads inputs by relative path, e.g. "input/", fails in grading)
     tmp = tempfile.mkdtemp(prefix="ple_gate_")
     out = os.path.join(tmp, "model.ifc")
-    cwd = os.path.dirname(os.path.dirname(os.path.abspath(p)))
+    script = os.path.join(tmp, os.path.basename(p))
+    shutil.copy(p, script)
     try:
-        r = subprocess.run([sys.executable, os.path.abspath(p), out], cwd=cwd,
+        r = subprocess.run([sys.executable, script, out], cwd=tmp,
                            capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         report(p, "did not finish within 180 s when run as `python3 " + os.path.basename(p)
@@ -461,8 +464,13 @@ def run_ifc_script(p, text):
         return
     if r.returncode != 0:
         tail = (r.stderr or r.stdout or "").strip().splitlines()[-6:]
-        report(p, f"fails when run as `python3 {os.path.basename(p)} <out.ifc>` (exit "
-               f"{r.returncode}): " + " | ".join(tail))
+        hint = ""
+        if "FileNotFoundError" in " ".join(tail) or "No such file" in " ".join(tail):
+            hint = (" The grader runs a copy of the script alone in an empty temporary folder: "
+                    "do not read files by relative path; use absolute paths to the task's "
+                    "files, or put the data the script needs inside the script.")
+        report(p, f"fails when run as `python3 {os.path.basename(p)} <out.ifc>` from an empty "
+               f"folder (exit {r.returncode}):{hint} " + " | ".join(tail))
         return
     if os.path.exists(out):
         check_ifc(out, f"{p} (the IFC it writes when run)")
