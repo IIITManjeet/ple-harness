@@ -121,6 +121,7 @@ def validate(folder):
     ("ragged.csv", "a,b\n1,2,3\n", "column counts"),
     ("memo.md", "Load: TBD\n", "placeholder"),
     ("ok.md", "All loads computed.\n", None),
+    ("basis.md", "Design narrative goes here.\n", "placeholder"),
     ("bad.json", "{not json", "cannot be read"),
     ("broken.py", "def f(:\n", "does not compile"),
     ("undef.py", "import sys\nprint(totl)\n", "never defined"),

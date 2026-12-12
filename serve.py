@@ -464,7 +464,7 @@ def run_ifc_script(p, text):
         return
     if os.path.exists(out):
         check_ifc(out, f"{p} (the IFC it writes when run)")
-PLACEHOLDER = re.compile(r"\b(placeholder|lorem ipsum|dummy (?:value|data)|to be (?:determined|completed)|TBD|TODO|fill (?:in|me))\b", re.I)
+PLACEHOLDER = re.compile(r"\b(placeholder|lorem ipsum|dummy (?:value|data)|to be (?:determined|completed)|TBD|TODO|fill (?:in|me)|(?:narrative|text|content|description|details|summary) goes here|insert [a-z ]{0,30}here)\b", re.I)
 QTY = re.compile(r"(quantit|qty|count|amount|total|number)", re.I)
 def check_text(p, text):
     m = PLACEHOLDER.search(text)
