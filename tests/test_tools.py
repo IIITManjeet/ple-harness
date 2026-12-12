@@ -556,5 +556,28 @@ def test_wrote_anything(tmp_path, monkeypatch):
   assert asyncio.run(a.wrote_anything())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake session runs bash")
+def test_written_output_folders(tmp_path, monkeypatch):
+  # a deliverable folder the instruction never names (it is in a data file) is found
+  import time as _time
+  marker = tmp_path / "marker"
+  monkeypatch.setattr(serve, "START_MARKER", str(marker))
+  work = tmp_path / "work"
+  (work / "inputs").mkdir(parents=True)
+  (work / "inputs" / "site.json").write_text("{}")  # an input, older than the marker
+  a = bare_agent()
+  a.session.workdir = str(work)
+  _time.sleep(1.1)
+  marker.write_text("")
+  _time.sleep(1.1)
+  (work / "submission").mkdir()
+  (work / "submission" / "model.ifc").write_text("ISO-10303-21;")
+  (work / "notes.ifc").write_text("x")  # in the working directory itself: not added
+  (work / "submission" / "draft.txt").write_text("x")
+  assert asyncio.run(a.written_output_folders()) == {str(work / "submission")}
+  a.session.workdir = "/"
+  assert asyncio.run(a.written_output_folders()) == set()
+
+
 def test_nothing_written_prompt_formats():
   assert "20 minutes" in serve.NOTHING_WRITTEN_PROMPT.format(minutes=20)

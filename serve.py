@@ -347,6 +347,8 @@ print("\n".join(out))
 '''
 # times the agent is sent back because an output file fails its format check
 MAX_INVALID_NUDGES = 8
+# extensions of files the gate validates whose folder it adds when this run wrote one
+OUTPUT_EXTS = ("ifc", "dxf", "xlsx", "xlsm", "zip", "csv", "json")
 # the run is not allowed to end early without its deliverable while this much
 # time (seconds) remains
 MISSING_GUARD_SEC = 300
@@ -2080,6 +2082,42 @@ class Agent:
       blocks.append(f"=== {p}\n{text[:share]}{cut}")
     return "\n\n".join(blocks)
 
+  async def written_output_folders(self) -> set[str]:
+    """Folders where this run wrote a deliverable-type file.
+
+    Some tasks name the deliverable only in a data file (an `agent_view.json`
+    saying `"deliverable": "submission/model.ifc"`), so the instruction gives
+    the gate no folder: it then never checked the IFC the grader rejected.
+    Files newer than START_MARKER with an output extension, under the working
+    directory, give the folders; the working directory itself and /tmp are left
+    out (the gate walks 3 levels below each folder).
+
+    Returns:
+      Up to 8 folder paths, or an empty set when the search cannot run.
+    """
+    workdir = self.session.workdir.rstrip("/")
+    if not workdir:
+      return set()  # never search the whole container
+    exts = " -o ".join(f"-name '*.{e}'" for e in OUTPUT_EXTS)
+    try:
+      result = await self.session.exec(
+          f"test -e {START_MARKER} || exit 3; find {shlex.quote(workdir)} -maxdepth 5"
+          f" -type f \\( {exts} \\) -newer {START_MARKER} -not -path '*/.*'"
+          " 2>/dev/null | head -200",
+          timeout_sec=60,
+      )
+    except taskbridge.TaskError:
+      return set()
+    if result.get("exit_code") not in (0, None):
+      return set()
+    folders = set()
+    for line in (result.get("output") or "").splitlines():
+      d = posixpath.dirname(line.strip())
+      scratch = d.startswith("/tmp/") and not workdir.startswith("/tmp/")
+      if d and d.rstrip("/") not in (workdir, "") and not scratch:
+        folders.add(d)
+    return set(sorted(folders)[:8])
+
   async def wrote_anything(self) -> bool:
     """Whether any file under the working directory or the deliverable
     folders changed since the task started (START_MARKER).
@@ -2244,6 +2282,7 @@ class Agent:
         for m in re.finditer(r"`(/[^`\s]*?/output)/?[^`\s]*`", instruction)
     }
     folders.add(posixpath.join(self.session.workdir, "output"))
+    folders |= await self.written_output_folders()
     try:
       result = await self.session.exec(
           f"python3 - {' '.join(shlex.quote(f) for f in sorted(folders))}"
