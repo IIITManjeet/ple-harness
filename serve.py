@@ -379,6 +379,46 @@ def check_ifc(path, label):
         first = "; ".join(" ".join(f"{k}={v}" for k, v in e.items() if k != "level")[:300]
                           for e in errs[:3])
         report(label, f"{len(errs)} schema/EXPRESS errors, first: {first}")
+    check_ifc_geometry(f, label)
+def check_ifc_geometry(f, label):
+    # schema-valid files can still hold geometry no viewer or checker can build
+    # (malformed point lists, zero-length edges, open profiles): build every Body
+    try:
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+    except Exception:
+        return
+    bad, total = [], 0
+    for prod in f.by_type("IfcProduct"):
+        rep = getattr(prod, "Representation", None)
+        if not rep or not any(r.RepresentationIdentifier == "Body" for r in rep.Representations):
+            continue
+        total += 1
+        if total > 400:
+            break
+        try:
+            ifcopenshell.geom.create_shape(settings, prod)
+        except Exception:
+            body = next(r for r in rep.Representations if r.RepresentationIdentifier == "Body")
+            items = body.Items[:1]
+            chain = [str(i) for i in items]
+            area = getattr(items[0], "SweptArea", None) if items else None
+            if area is not None:
+                chain.append(str(area))
+                curve = getattr(area, "OuterCurve", None)
+                if curve is not None:
+                    chain.append(str(curve))
+                    pts = getattr(curve, "Points", None)
+                    if pts is not None:
+                        chain.append(str(pts))
+            bad.append(f"{prod.is_a()} {prod.Name!r} ({' <- '.join(c[:160] for c in chain)})")
+    if bad:
+        report(label, f"{len(bad)} of {min(total, 400)} Body shapes cannot be built into geometry "
+               f"(ifcopenshell.geom.create_shape fails), so their solids are unreadable; first: "
+               + "; ".join(bad[:2]) + ". Build geometry with the ifcopenshell API "
+               "(e.g. ifcopenshell.api geometry / profile helpers) rather than hand-written STEP "
+               "text: real-number coordinates, closed profiles without a repeated or zero-length "
+               "last edge; then re-check each product with ifcopenshell.geom.create_shape")
 def run_ifc_script(p, text):
     # a deliverable script that builds an IFC model (the grader runs it and
     # validates what it writes): run it into a scratch file, then validate that

@@ -171,6 +171,46 @@ def test_validate_runs_ifc_script(tmp_path):
   assert found and "fails when run" in found[0] and "boom" in found[0]
 
 
+def _ifc_with_wall(degenerate):
+  import ifcopenshell.api.context
+  import ifcopenshell.api.geometry
+  import ifcopenshell.api.project
+  import ifcopenshell.api.root
+  import ifcopenshell.api.unit
+  m =ifcopenshell.api.project.create_file()
+  ifcopenshell.api.root.create_entity(m, ifc_class="IfcProject", name="p")
+  ifcopenshell.api.unit.assign_unit(m)
+  model = ifcopenshell.api.context.add_context(m, context_type="Model")
+  body = ifcopenshell.api.context.add_context(
+      m, context_type="Model", context_identifier="Body", target_view="MODEL_VIEW", parent=model)
+  wall = ifcopenshell.api.root.create_entity(m, ifc_class="IfcWall", name="W1")
+  if degenerate:
+    # a closed curve whose points all coincide: schema-valid, but no solid can be built
+    pts = m.createIfcCartesianPointList2D(((1.0, 1.0), (1.0, 1.0), (1.0, 1.0)))
+    curve = m.createIfcIndexedPolyCurve(pts, None, False)
+    prof = m.createIfcArbitraryClosedProfileDef("AREA", None, curve)
+    solid = m.createIfcExtrudedAreaSolid(
+        prof, None, m.createIfcDirection((0.0, 0.0, 1.0)), 3.0)
+    rep = m.createIfcShapeRepresentation(body, "Body", "SweptSolid", [solid])
+  else:
+    rep = ifcopenshell.api.geometry.add_wall_representation(
+        m, context=body, length=5.0, height=3.0, thickness=0.2)
+  ifcopenshell.api.geometry.assign_representation(m, product=wall, representation=rep)
+  return m
+
+
+@pytest.mark.parametrize("degenerate", [False, True])
+def test_validate_builds_ifc_geometry(tmp_path, degenerate):
+  # schema-valid IFC whose Body cannot be built is reported; a normal wall is not
+  pytest.importorskip("ifcopenshell.geom")
+  _ifc_with_wall(degenerate).write(str(tmp_path / "model.ifc"))
+  found = [l for l in validate(tmp_path) if "cannot be built" in l]
+  if degenerate:
+    assert found and "IfcWall 'W1'" in found[0], validate(tmp_path)
+  else:
+    assert found == [], found
+
+
 # ---------- read_file on images, stall steps, prompts ----------
 
 class FakeSession:
