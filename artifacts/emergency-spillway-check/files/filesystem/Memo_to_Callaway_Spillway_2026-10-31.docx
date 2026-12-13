@@ -1,0 +1,57 @@
+# Memo to Callaway – Response to G-4 Comment – Emergency Spillway on Detention Basin C-9
+
+**Date:** October 31, 2026
+**To:** Callaway Land Partners
+**From:** Jonathan R. Kessler, P.E.
+**Subject:** Response to G‑4 Comment – Emergency Spillway on Detention Basin C‑9
+
+---
+
+## 1. Spillway Geometry and Freeboard
+- **Crest elevation:** 2,858.50 ft (NAVD 88) – *Sheet C‑9 – Detention Basin Details, Weir Detail (Detail 4/C‑9).* 
+- **100‑year water surface elevation (WSEL):** 2,857.91 ft – *Master Drainage Study, Table 4‑1 (Revision 1, Feb 2022).*
+- **Top‑of‑berm elevation:** 2,859.20 ft – *Sheet C‑9 – Detention Basin Details (General Note on Sheet C‑9).* 
+- **Calculated freeboard:** 2,859.20 ft − 2,857.91 ft = 1.29 ft – *Derived from the two elevations above.*
+- **Required freeboard:** ≥ 1.00 ft – *General Note on Sheet C‑9 (CCR​FCD freeboard requirement).* 
+
+## 2. Spillway Sizing
+- **Length along berm:** 20 ft – *Sheet C‑9, Detail 4/C‑9.*
+- **Width (across flow):** 6 ft – *Sheet C‑9, Detail 4/C‑9.*
+- **Crest width (articulated concrete block):** 6 ft – *Sheet C‑9, Detail 4/C‑9.*
+- **Surface composition:** 12 in × 18 in concrete block over geotextile filter fabric – *Sheet C‑9, Detail 4/C‑9.*
+
+## 3. Downstream Apron
+- **Apron dimensions:** 15 ft × 20 ft – *Sheet C‑9, Apron Detail.*
+- **Construction material:** Grouted rip‑rap, D50 = 12 in – *Sheet C‑9, Apron Detail.*
+- **Elevation at downstream toe:** 2,853.00 ft – *Sheet C‑9, Apron Detail.*
+
+## 4. Detention Basin Allocation and Capacity
+- **Phase 3 allocated detention volume:** 6.4 acre‑feet – *Master Drainage Study, Table 4‑1 (Revision 1, Feb 2022).*
+- **Cumulative storage at 100‑yr WSEL:** 6.4 acre‑feet – *Sheet C‑9, Storage Summary Table.*
+- **Maximum allowable outfall discharge (shared outfall):** 78 cfs – *Master Drainage Study, Section 5 (Revision 1, Feb 2022).*
+
+## 5. Storm‑Drain Hydraulic Checks (from HGL Summary worksheet)
+- **Maximum pipe velocity:** 14.25 ft/s – *Pipe Schedule, Reach R14 (Sheet C‑8).*
+- **Velocity limit:** 15 ft/s – *CCR​FCD Hydrologic Criteria and Drainage Design Manual, Table 800 (default n = 0.013).* 
+- **Freeboard at all structures:** ≥ 0.5 ft – *HGL Summary worksheet free‑board checks (CCR​FCD requirement).* 
+- **Surcharge condition:** No reach is surcharged – *HGL Summary worksheet.*
+
+## 6. Overflow Routing
+- **Overflow path:** Water overtopping the 2,858.50 ft crest flows onto the downstream open swale in Common‑Area Parcel “E”, then proceeds southward to the Windmill Ln. gutter line where it is captured by the existing storm‑drain network (see Sheet C‑8). – *Sheet C‑9, Spillway Detail and Note; Sheet C‑8, Storm‑Drain Plan & Profile.*
+
+## 7. Consistency with Governing Documents
+- **Master Drainage Study (accepted):** FCD_MDS_Acceptance_Letter.pdf, dated 02/28/2022 – governs detention allocation, outfall cap, and tributary breakdown.
+- **QA/QC Checklist:** DSR_Ph3_QAQC_Checklist.xlsx – confirms spillway detail (Detail 4/C‑9) was reviewed and marked OK.
+- **Design‑Standard Notes:** General Note on Sheet C‑9 (freeboard requirement), General Note on Sheet C‑8 (storm‑drain pipe sizing criteria), and CCRFCD manual sections referenced above.
+- **No revisions to design geometry** have been issued since the accepted master study; therefore **no amendment** to the Master Drainage Study is required.
+
+## 8. Conclusion
+
+Phase 2 comments (CC-PW_Ph2_Comments_1st_2nd.pdf) were reviewed; they contain no outstanding issues affecting the spillway design and all Phase 2 requirements are satisfied.
+The emergency spillway on Sheet C‑9 satisfies all design criteria, provides the required freeboard, and its overflow is properly routed to the downstream swale and storm‑drain system. No amendment to the Master Drainage Study is needed and comment G‑4 can be considered resolved.
+
+---
+
+______________________________
+Jonathan R. Kessler, P.E.
+Engineer of Record – Sundial Engineering & Survey

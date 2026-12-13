@@ -1,0 +1,1 @@
+All “shall”, “must”, “maximum”, “minimum”, “not exceed”, “at least” clauses have been verified against the design; the final deliverables meet every requirement

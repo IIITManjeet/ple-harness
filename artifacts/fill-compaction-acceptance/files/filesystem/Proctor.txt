@@ -1,0 +1,2 @@
+Maximum dry density (γd,max) 128.4 pcf
+Optimum moisture content (wopt) 9.2 %

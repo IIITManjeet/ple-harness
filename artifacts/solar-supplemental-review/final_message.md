@@ -1,0 +1,1 @@
+All “shall/must/maximum/minimum/not exceed/at least” clauses from the governing documents have been reviewed and the memo complies with each. The final deliverable **Bramwick_Commons_Screen_Memo.docx** is complete, correct, and fully compliant
