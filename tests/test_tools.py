@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)
 sys.path.insert(0, SRC)
 os.environ.setdefault("MODEL", "gpt-oss-120b")
-import serve  # noqa: E402
+import harness as serve  # noqa: E402
 import symbols  # noqa: E402
 
 
@@ -105,7 +105,7 @@ def test_symbols_ascii_runs(plan):
 # ---------- VALIDATE_SCRIPT: the output check ----------
 
 VALIDATE = re.search(r"VALIDATE_SCRIPT = r'''(.*?)'''",
-                     open(os.path.join(SRC, "serve.py"), encoding="utf-8").read(), re.S).group(1)
+                     open(os.path.join(SRC, "harness.py"), encoding="utf-8").read(), re.S).group(1)
 
 
 def validate(folder):
@@ -372,7 +372,7 @@ def test_system_prompt_formats():
 
 def test_no_control_characters_in_serve():
   # regression: a heredoc once turned \b in a regex into a backspace character
-  src = open(os.path.join(SRC, "serve.py"), encoding="utf-8").read()
+  src = open(os.path.join(SRC, "harness.py"), encoding="utf-8").read()
   assert "\x08" not in src
 
 

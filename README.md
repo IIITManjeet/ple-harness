@@ -28,7 +28,8 @@ Everything below this point describes the sample's machinery, which this harness
 
 | File | Purpose |
 |---|---|
-| `serve.py` | Agent loop, container and MCP tools, context compaction, and deadline management |
+| `serve.py` | Entry point: serves `harness.solve` on `$PORT` |
+| `harness.py` | Agent loop, container and MCP tools, context compaction, and deadline management |
 | `taskbridge.py` | Serve protocol implementation (shared across Python samples) |
 | `requirements.txt` | Pinned `openai` and `websockets` dependencies |
 | `symbols.py` | Symbol counter (template matching over 4 rotations) placed in the task container when the model reads a raster drawing |
@@ -51,7 +52,7 @@ prompt.
 ### GPT-6 on the Responses API
 In a local run on `openai/<model>`, OpenAI's GPT-6 models (such as
 `gpt-6-astra`) reject requests that combine function tools with
-`reasoning_effort` on `/v1/chat/completions`, so `serve.py` calls them through
+`reasoning_effort` on `/v1/chat/completions`, so `harness.py` calls them through
 the Responses API at `max` effort (and automatically falls back to the Responses
 API if any other model returns that `400`). The harness keeps its internal
 message history in Chat Completions format and converts it on each call, passing
@@ -65,7 +66,7 @@ the remaining time from `limits.agent_timeout_sec`. If a response is truncated
 at the token limit or empty, the harness prompts the model to continue and
 stitches truncated replies together.
 
-`serve.py` caps every `bash` command's timeout so it ends before the wrap-up
+`harness.py` caps every `bash` command's timeout so it ends before the wrap-up
 window. Three minutes before the task deadline, it interrupts any in-flight
 stream and asks the model for its final summary. If time runs out before the summary finishes,
 whatever text has streamed so far is sent as `final_message`.
